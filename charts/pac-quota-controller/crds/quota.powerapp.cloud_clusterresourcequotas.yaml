@@ -250,9 +250,74 @@ spec:
                   rule: '!(''BestEffort'' in self && ''NotBestEffort'' in self)'
                 - message: Terminating and NotTerminating scopes are mutually exclusive
                   rule: '!(''Terminating'' in self && ''NotTerminating'' in self)'
+              temporaryQuotas:
+                description: |-
+                  TemporaryQuotas are time-bounded additive increments on top of Hard.
+                  Each entry covers one resource and one [startTime, expireTime) window;
+                  multiple active entries for the same resource are summed together and
+                  with Hard. After expireTime the increment stops being enforced but the
+                  entry itself and all observed usage are retained: requests are then
+                  judged against the base Hard limit again, and any usage above it keeps
+                  producing the normal over-quota results. Extending (pushing expireTime
+                  out) or revoking (moving expireTime into the past) an entry takes effect
+                  on the next reconcile/admission without restart.
+                items:
+                  description: |-
+                    TemporaryQuota grants a time-bounded, additive increment on top of the base
+                    spec.hard limit for a single resource. It is purely declarative: entries are
+                    never deleted by the controller, they simply stop contributing once expireTime
+                    passes. An entry is active while startTime <= now < expireTime; admission and
+                    reconciliation both compute the active set from the same clock, so a controller
+                    restart produces identical effective limits.
+                  properties:
+                    amount:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: |-
+                        Amount is added to the base hard limit for Resource while the entry is
+                        active. It must be strictly positive.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    expireTime:
+                      description: |-
+                        ExpireTime is the instant after which new requests are judged against the
+                        base limit again. At exactly expireTime the entry is no longer active
+                        (half-open [startTime, expireTime) window). It must be strictly after
+                        startTime. Expiry never deletes anything: observed usage and existing
+                        objects are retained, so usage above the base limit keeps violating quota.
+                      format: date-time
+                      type: string
+                    resource:
+                      description: |-
+                        Resource is the spec.hard key this increment applies to (e.g. "pods",
+                        "requests.cpu"). Only resources present in spec.hard are accepted; the
+                        temporary quota cannot introduce a resource the CRQ does not otherwise track.
+                      type: string
+                    startTime:
+                      description: |-
+                        StartTime is when the increment starts contributing to the enforced limit.
+                        An entry whose startTime is in the future is ignored until that instant.
+                      format: date-time
+                      type: string
+                  required:
+                  - amount
+                  - expireTime
+                  - resource
+                  - startTime
+                  type: object
+                type: array
+                x-kubernetes-validations:
+                - message: each temporary quota must have expireTime strictly after
+                    startTime
+                  rule: self.all(t, t.expireTime > t.startTime)
             required:
             - namespaceSelector
             type: object
+            x-kubernetes-validations:
+            - message: each temporary quota resource must be present in spec.hard
+              rule: '!has(self.temporaryQuotas) || self.temporaryQuotas.all(t, t.resource
+                in self.hard)'
           status:
             description: ClusterResourceQuotaStatus defines the observed state of
               ClusterResourceQuota.
@@ -277,9 +342,25 @@ spec:
                             - type: string
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
-                          description: Hard is the set of enforced hard limits for
-                            each named resource (see ClusterResourceQuotaSpec for
-                            examples).
+                          description: |-
+                            Hard is the set of enforced hard limits for each named resource (see ClusterResourceQuotaSpec for examples).
+                            When temporary quotas are active for a resource, Hard reflects the actually
+                            enforced limit (base spec.hard plus every active temporary increment); once
+                            all increments expire it reverts to the base spec.hard value.
+                          type: object
+                        temporary:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: |-
+                            Temporary is the subset of Hard currently contributed by active
+                            spec.temporaryQuotas entries. It is zero/absent when no temporary increment
+                            is in its [startTime, expireTime) window. Used and Hard are never re-based
+                            on expiry, so usage that exceeded the base limit stays visible and keeps
+                            producing over-limit results after the temporary quota lapses.
                           type: object
                         used:
                           additionalProperties:
@@ -309,8 +390,25 @@ spec:
                       - type: string
                       pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                       x-kubernetes-int-or-string: true
-                    description: Hard is the set of enforced hard limits for each
-                      named resource (see ClusterResourceQuotaSpec for examples).
+                    description: |-
+                      Hard is the set of enforced hard limits for each named resource (see ClusterResourceQuotaSpec for examples).
+                      When temporary quotas are active for a resource, Hard reflects the actually
+                      enforced limit (base spec.hard plus every active temporary increment); once
+                      all increments expire it reverts to the base spec.hard value.
+                    type: object
+                  temporary:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Temporary is the subset of Hard currently contributed by active
+                      spec.temporaryQuotas entries. It is zero/absent when no temporary increment
+                      is in its [startTime, expireTime) window. Used and Hard are never re-based
+                      on expiry, so usage that exceeded the base limit stays visible and keeps
+                      producing over-limit results after the temporary quota lapses.
                     type: object
                   used:
                     additionalProperties:

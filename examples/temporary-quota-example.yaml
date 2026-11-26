@@ -1,0 +1,31 @@
+# Example: time-bounded temporary quota increment for an emergency release.
+#
+# The base quota allows 5 pods in every namespace labeled team=payments.
+# During the release window the operations team adds a temporary +5 pod
+# increment (total enforced limit: 10) that is active only between
+# startTime and expireTime. Nothing is deleted when the window closes:
+# the entry stays in spec, the enforced limit reverts to 5, and any pods
+# created during the burst remain and keep being counted - new requests are
+# then judged against the base limit again.
+apiVersion: quota.powerapp.cloud/v1alpha1
+kind: ClusterResourceQuota
+metadata:
+  name: payments-crq
+spec:
+  namespaceSelector:
+    matchLabels:
+      team: payments
+  hard:
+    pods: "5"
+  temporaryQuotas:
+    # Active window: 2026-11-27 18:00 UTC through 2026-11-28 02:00 UTC.
+    - resource: pods
+      amount: "5"
+      startTime: "2026-11-27T18:00:00Z"
+      expireTime: "2026-11-28T02:00:00Z"
+    # Multiple entries for the same resource are summed while active; this
+    # one covers a second, narrower capacity addition.
+    - resource: pods
+      amount: "2"
+      startTime: "2026-11-27T20:00:00Z"
+      expireTime: "2026-11-27T22:00:00Z"

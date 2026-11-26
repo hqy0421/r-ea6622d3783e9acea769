@@ -2,6 +2,7 @@ package controller
 
 import (
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -13,6 +14,7 @@ import (
 
 	quotav1alpha1 "github.com/powerhome/pac-quota-controller/api/v1alpha1"
 	"github.com/powerhome/pac-quota-controller/pkg/events"
+	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/quota"
 )
 
 var _ = Describe("ClusterResourceQuota Helpers", func() {
@@ -61,7 +63,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsCPU: resource.MustParse("2500m"), // 2.5 CPU > 2 CPU
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -76,7 +78,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsCPU: resource.MustParse("1500m"), // 1.5 CPU < 2 CPU
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(BeEmpty())
 			})
@@ -86,7 +88,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsCPU: resource.MustParse("2001m"), // 2.001 CPU > 2 CPU
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -99,7 +101,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsCPU: resource.MustParse("2000m"), // Exactly 2 CPU
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(BeEmpty())
 			})
@@ -111,7 +113,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsMemory: resource.MustParse("5Gi"), // 5Gi > 4Gi
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -126,7 +128,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsMemory: resource.MustParse("3Gi"), // 3Gi < 4Gi
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(BeEmpty())
 			})
@@ -136,7 +138,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsMemory: resource.MustParse("4300Mi"), // ~4.3GB > 4Gi (~4.29GB)
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -151,7 +153,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourcePods: resource.MustParse("12"), // 12 > 10
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -166,7 +168,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourcePods: resource.MustParse("8"), // 8 < 10
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(BeEmpty())
 			})
@@ -180,7 +182,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourcePods:           resource.MustParse("15"),  // 15 > 10
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(3))
 
@@ -226,7 +228,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourcePods:           resource.MustParse("5"),   // 5 < 10 (OK)
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -245,7 +247,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourcePods:           resource.MustParse("0"),
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(BeEmpty())
 			})
@@ -260,7 +262,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsCPU: resource.MustParse("1"), // 1 > 0, but zero limits are ignored
 				}
 
-				reconciler.checkQuotaThresholds(crqWithZeroLimits, usage)
+				reconciler.checkQuotaThresholds(crqWithZeroLimits, usage, quota.ResolveTemporaryQuotas(crqWithZeroLimits, time.Now()))
 
 				// Zero limits should be ignored (IsZero() check)
 				Expect(fakeRecorder.Events).To(BeEmpty())
@@ -272,7 +274,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsMemory: resource.MustParse("3Gi"), // Within limits
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				// No violations since missing resources are treated as zero
 				Expect(fakeRecorder.Events).To(BeEmpty())
@@ -283,7 +285,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceRequestsCPU: resource.MustParse("2500m"), // Using millicores
 				}
 
-				reconciler.checkQuotaThresholds(testCRQ, usage)
+				reconciler.checkQuotaThresholds(testCRQ, usage, quota.ResolveTemporaryQuotas(testCRQ, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events
@@ -303,7 +305,7 @@ var _ = Describe("ClusterResourceQuota Helpers", func() {
 					corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("3"), // 3 > 2
 				}
 
-				reconciler.checkQuotaThresholds(crqWithGPU, usage)
+				reconciler.checkQuotaThresholds(crqWithGPU, usage, quota.ResolveTemporaryQuotas(crqWithGPU, time.Now()))
 
 				Expect(fakeRecorder.Events).To(HaveLen(1))
 				event := <-fakeRecorder.Events

@@ -35,6 +35,18 @@ spec:
             severity: critical
         {{- end }}
 
+        {{- if .Values.prometheus.alerting.rules.temporaryQuotaActive.enable }}
+        - alert: TemporaryQuotaActive
+          annotations:
+            summary: Temporary quota increment active for an extended period
+            description: "ClusterResourceQuota {{`{{ $labels.crq_name }}`}} resource {{`{{ $labels.resource }}`}} has had a temporary quota increment active for more than {{ .Values.prometheus.alerting.rules.temporaryQuotaActive.for }} - confirm the emergency burst is still intended; it self-expires at its expireTime."
+          expr: |
+            pac_quota_controller_crq_temporary_hard > 0
+          for: {{ .Values.prometheus.alerting.rules.temporaryQuotaActive.for }}
+          labels:
+            severity: warning
+        {{- end }}
+
         {{- if .Values.prometheus.alerting.rules.resourcePressure.enable }}
         - alert: CrqResourcePressure
           annotations:

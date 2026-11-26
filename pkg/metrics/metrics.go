@@ -36,10 +36,32 @@ var (
 	)
 	// CRQHard and CRQUsed expose the absolute quantities behind CRQTotalUsage's
 	// ratio. Same (crq_name, resource) cardinality as CRQTotalUsage.
+	// CRQHard reports the *effective* limit: base hard plus any active temporary
+	// increment, matching what admission actually enforces.
 	CRQHard = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "pac_quota_controller_crq_hard",
-			Help: "Enforced hard limit of a resource for a ClusterResourceQuota.",
+			Help: "Enforced hard limit of a resource for a ClusterResourceQuota (base hard plus active temporary increments).",
+		},
+		[]string{labelCRQName, labelResource},
+	)
+	// CRQBaseHard is the permanent limit from spec.hard with no temporary
+	// increments applied. Alerting/dashboards can compare CRQHard against
+	// CRQBaseHard to see how much headroom is temporary and when it lapses.
+	CRQBaseHard = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "pac_quota_controller_crq_base_hard",
+			Help: "Base hard limit from spec.hard for a ClusterResourceQuota, excluding temporary increments.",
+		},
+		[]string{labelCRQName, labelResource},
+	)
+	// CRQTemporaryHard is the amount of the enforced limit currently
+	// contributed by active spec.temporaryQuotas entries. Absent/zero series
+	// mean no temporary increment is in its time window.
+	CRQTemporaryHard = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "pac_quota_controller_crq_temporary_hard",
+			Help: "Portion of the enforced hard limit contributed by active temporary quotas for a ClusterResourceQuota.",
 		},
 		[]string{labelCRQName, labelResource},
 	)
@@ -183,6 +205,8 @@ func RegisterWebhookMetrics() {
 			CRQUsage,
 			CRQTotalUsage,
 			CRQHard,
+			CRQBaseHard,
+			CRQTemporaryHard,
 			CRQUsed,
 			CRQReportOnly,
 			WebhookValidationCount,
@@ -210,6 +234,8 @@ func DeleteCRQMetrics(crqName string) {
 	CRQUsage.DeletePartialMatch(labels)
 	CRQTotalUsage.DeletePartialMatch(labels)
 	CRQHard.DeletePartialMatch(labels)
+	CRQBaseHard.DeletePartialMatch(labels)
+	CRQTemporaryHard.DeletePartialMatch(labels)
 	CRQUsed.DeletePartialMatch(labels)
 	CRQReportOnly.DeletePartialMatch(labels)
 }

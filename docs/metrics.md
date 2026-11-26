@@ -22,7 +22,19 @@ This controller exposes Prometheus metrics at the `/metrics` endpoint. Below are
 
 - **Type:** Gauge
 - **Labels:** `crq_name`, `resource`
-- **Description:** The enforced hard limit of a resource for a ClusterResourceQuota, as an absolute quantity.
+- **Description:** The effective enforced hard limit of a resource for a ClusterResourceQuota, as an absolute quantity. When temporary quotas are active this is base hard plus the active increments; otherwise it equals `spec.hard`.
+
+### `pac_quota_controller_crq_base_hard`
+
+- **Type:** Gauge
+- **Labels:** `crq_name`, `resource`
+- **Description:** The permanent limit from `spec.hard`, excluding any temporary increment.
+
+### `pac_quota_controller_crq_temporary_hard`
+
+- **Type:** Gauge
+- **Labels:** `crq_name`, `resource`
+- **Description:** The portion of the enforced limit currently contributed by active `spec.temporaryQuotas` entries. Zero/absent when no temporary entry is in its time window. See [temporary-quotas.md](./temporary-quotas.md).
 
 ### `pac_quota_controller_crq_used`
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
@@ -191,6 +192,11 @@ func validateAgainstCRQ(
 // validateCRQStatusUsage compares an in-memory CRQ status against a request.
 // Split from validateAgainstCRQ so multi-resource handlers can resolve the
 // CRQ once. crq must be non-nil.
+//
+// The enforced limit is resolved from spec.temporaryQuotas against the current
+// clock, so an increment that has reached expireTime is excluded with no
+// cleanup step: requests are then judged against the base hard limit, while
+// the usage already accumulated stays in status and still trips this check.
 func validateCRQStatusUsage(
 	crq *quotav1alpha1.ClusterResourceQuota,
 	resourceName corev1.ResourceName,
@@ -198,7 +204,8 @@ func validateCRQStatusUsage(
 	logger *zap.Logger,
 	correlationID string,
 ) error {
-	quotaLimit, exists := crq.Spec.Hard[resourceName]
+	snapshot := quota.ResolveTemporaryQuotas(crq, time.Now())
+	quotaLimit, exists := snapshot.EffectiveHard(resourceName)
 	if !exists {
 		logger.Debug("No quota limit defined for resource, allowing operation",
 			zap.String("correlation_id", correlationID),
@@ -220,6 +227,15 @@ func validateCRQStatusUsage(
 
 	totalUsage := currentUsage.DeepCopy()
 	totalUsage.Add(requested)
+
+	if temporary := snapshot.Effective[resourceName].Temporary; temporary.Sign() > 0 {
+		logger.Debug("Temporary quota increment active for resource",
+			zap.String("correlation_id", correlationID),
+			zap.String("resource", string(resourceName)),
+			zap.String("temporary_increment", temporary.String()),
+			zap.String("enforced_limit", quotaLimit.String()),
+			zap.String("crq_name", crq.Name))
+	}
 
 	logger.Debug("Quota validation check",
 		zap.String("correlation_id", correlationID),

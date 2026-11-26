@@ -4,7 +4,10 @@ import (
 	"sort"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	quotav1alpha1 "github.com/powerhome/pac-quota-controller/api/v1alpha1"
+	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/quota"
 )
 
 // quotaExceededCooldown is the minimum interval between QuotaExceeded events
@@ -56,9 +59,25 @@ func (r *ClusterResourceQuotaReconciler) handleNamespaceChanges(crq *quotav1alph
 
 // checkQuotaThresholds emits a QuotaExceeded event for each over-limit resource,
 // rate-limited to at most one event per CRQ+resource per quotaExceededCooldown.
-func (r *ClusterResourceQuotaReconciler) checkQuotaThresholds(crq *quotav1alpha1.ClusterResourceQuota, usage quotav1alpha1.ResourceList) {
+// Limits come from the effective snapshot, so a lapsed temporary increment
+// restores base-limit alerting on the very next reconcile while accumulated
+// usage stays in place.
+func (r *ClusterResourceQuotaReconciler) checkQuotaThresholds(
+	crq *quotav1alpha1.ClusterResourceQuota,
+	usage quotav1alpha1.ResourceList,
+	snapshot quota.TemporaryQuotaSnapshot,
+) {
 	now := time.Now()
-	for resourceName, limit := range crq.Spec.Hard {
+	// Deterministic ordering keeps emitted events stable across reconciles even
+	// though the snapshot map is unordered.
+	resourceNames := make([]corev1.ResourceName, 0, len(snapshot.Effective))
+	for resourceName := range snapshot.Effective {
+		resourceNames = append(resourceNames, resourceName)
+	}
+	sort.Slice(resourceNames, func(i, j int) bool { return resourceNames[i] < resourceNames[j] })
+
+	for _, resourceName := range resourceNames {
+		limit := snapshot.Effective[resourceName].Hard
 		used := usage[resourceName]
 		if limit.IsZero() || used.Cmp(limit) <= 0 {
 			continue

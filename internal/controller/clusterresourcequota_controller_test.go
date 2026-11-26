@@ -13,6 +13,7 @@ import (
 	"github.com/powerhome/pac-quota-controller/pkg/events"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/objectcount"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/pod"
+	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/quota"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/services"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/storage"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/usage"
@@ -217,7 +218,7 @@ var _ = Describe("ClusterResourceQuota Controller", Ordered, func() {
 				},
 			}
 
-			err := reconciler.updateStatus(ctx, crq, totalUsage, usageByNamespace)
+			err := reconciler.updateStatus(ctx, crq, totalUsage, usageByNamespace, quota.ResolveTemporaryQuotas(crq, time.Now()))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(statusWriter.patchCalls).To(Equal(0))
 		})
@@ -252,7 +253,7 @@ var _ = Describe("ClusterResourceQuota Controller", Ordered, func() {
 				},
 			}
 
-			err := reconciler.updateStatus(ctx, crq, totalUsage, usageByNamespace)
+			err := reconciler.updateStatus(ctx, crq, totalUsage, usageByNamespace, quota.ResolveTemporaryQuotas(crq, time.Now()))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(statusWriter.patchCalls).To(Equal(1))
 		})

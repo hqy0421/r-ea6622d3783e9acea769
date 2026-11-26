@@ -69,6 +69,21 @@ spec:
     ingresses.networking.k8s.io: "3"           # Ingress count
 ```
 
+### Temporary Quotas (time-bounded increments)
+
+Emergency releases can add short-lived capacity without editing the permanent `hard` limit via `spec.temporaryQuotas`. Each entry adds `amount` to one resource's limit only during its half-open `[startTime, expireTime)` window; multiple active entries for the same resource are summed. The enforced limit is recomputed from the clock on every admission and reconcile, so after `expireTime` new requests are judged against `spec.hard` again while measured usage (and any objects created during the burst) is retained and still enforces over-limit results. Entries must reference a resource already present in `hard`, with a positive amount and `expireTime` strictly after `startTime`. See the `docs/temporary-quotas.md` in the source repository for the full semantics.
+
+```yaml
+spec:
+  hard:
+    pods: "5"
+  temporaryQuotas:
+    - resource: pods
+      amount: "5"
+      startTime: "2026-11-27T18:00:00Z"
+      expireTime: "2026-11-28T02:00:00Z"
+```
+
 ### Container Images
 
 This chart can use container images from GitHub Container Registry:
@@ -150,7 +165,9 @@ The controller exposes the following key metrics:
 - `pac_quota_controller_aggregation_duration_seconds`: A histogram of the time taken to aggregate resource usage for a ClusterResourceQuota.
 - `pac_quota_controller_crq_usage`: Current usage percentage per resource/namespace.
 - `pac_quota_controller_crq_total_usage`: Current aggregated usage percentage per resource.
-- `pac_quota_controller_crq_hard`: Enforced hard limit per resource, as an absolute quantity.
+- `pac_quota_controller_crq_hard`: Effective enforced hard limit per resource (base plus active temporary increments), as an absolute quantity.
+- `pac_quota_controller_crq_base_hard`: Permanent `spec.hard` limit per resource, excluding temporary increments.
+- `pac_quota_controller_crq_temporary_hard`: Portion of the enforced limit currently contributed by active temporary quotas.
 - `pac_quota_controller_crq_used`: Aggregated usage per resource, as an absolute quantity.
 
 
@@ -160,7 +177,8 @@ This chart can optionally deploy a `PrometheusRule` resource containing alerting
 
 Default alerts include:
 - `QuotaControllerReconcileErrors`: Fires when reconciliation errors are detected.
-- `QuotaBreached`: Fires when a ClusterResourceQuota limit is breached (usage > 100%).
+- `QuotaBreached`: Fires when a ClusterResourceQuota limit is breached (usage > 100% of the effective limit, including any active temporary increment).
+- `TemporaryQuotaActive`: Fires (warning) when a temporary quota increment has stayed active longer than the configured window, so emergency capacity is not forgotten.
 - `CrqResourcePressure`: Fires when a ClusterResourceQuota resource has held above 95% usage for at least 24 of the last 168 hourly samples (disabled by default).
 - `HighAggregationLatency`: Fires when resource aggregation takes longer than the configured threshold.
 - `QuotaControllerDown`: Fires when the controller manager deployment has no ready replicas.

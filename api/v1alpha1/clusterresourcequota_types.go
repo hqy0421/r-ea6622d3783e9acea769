@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -11,8 +12,19 @@ type ResourceList corev1.ResourceList
 // ResourceQuotaStatus defines the enforced hard limits and observed use.
 type ResourceQuotaStatus struct {
 	// Hard is the set of enforced hard limits for each named resource (see ClusterResourceQuotaSpec for examples).
+	// When temporary quotas are active for a resource, Hard reflects the actually
+	// enforced limit (base spec.hard plus every active temporary increment); once
+	// all increments expire it reverts to the base spec.hard value.
 	// +optional
 	Hard ResourceList `json:"hard,omitempty"`
+
+	// Temporary is the subset of Hard currently contributed by active
+	// spec.temporaryQuotas entries. It is zero/absent when no temporary increment
+	// is in its [startTime, expireTime) window. Used and Hard are never re-based
+	// on expiry, so usage that exceeded the base limit stays visible and keeps
+	// producing over-limit results after the temporary quota lapses.
+	// +optional
+	Temporary ResourceList `json:"temporary,omitempty"`
 
 	// Used is the current observed total usage of the resource in the namespace.
 	// For object count quotas, this is the current count of each resource type (e.g., pods, services.loadbalancers, ingresses.nginx, etc.).
@@ -42,7 +54,40 @@ const (
 	EnforcementModeReportOnly EnforcementMode = "ReportOnly"
 )
 
+// TemporaryQuota grants a time-bounded, additive increment on top of the base
+// spec.hard limit for a single resource. It is purely declarative: entries are
+// never deleted by the controller, they simply stop contributing once expireTime
+// passes. An entry is active while startTime <= now < expireTime; admission and
+// reconciliation both compute the active set from the same clock, so a controller
+// restart produces identical effective limits.
+type TemporaryQuota struct {
+	// Resource is the spec.hard key this increment applies to (e.g. "pods",
+	// "requests.cpu"). Only resources present in spec.hard are accepted; the
+	// temporary quota cannot introduce a resource the CRQ does not otherwise track.
+	// +required
+	Resource corev1.ResourceName `json:"resource"`
+
+	// Amount is added to the base hard limit for Resource while the entry is
+	// active. It must be strictly positive.
+	// +required
+	Amount resource.Quantity `json:"amount"`
+
+	// StartTime is when the increment starts contributing to the enforced limit.
+	// An entry whose startTime is in the future is ignored until that instant.
+	// +required
+	StartTime metav1.Time `json:"startTime"`
+
+	// ExpireTime is the instant after which new requests are judged against the
+	// base limit again. At exactly expireTime the entry is no longer active
+	// (half-open [startTime, expireTime) window). It must be strictly after
+	// startTime. Expiry never deletes anything: observed usage and existing
+	// objects are retained, so usage above the base limit keeps violating quota.
+	// +required
+	ExpireTime metav1.Time `json:"expireTime"`
+}
+
 // ClusterResourceQuotaSpec defines the desired state of ClusterResourceQuota.
+// +kubebuilder:validation:XValidation:rule="!has(self.temporaryQuotas) || self.temporaryQuotas.all(t, t.resource in self.hard)",message="each temporary quota resource must be present in spec.hard"
 type ClusterResourceQuotaSpec struct {
 	// Hard is the set of desired hard limits for each named resource.
 	// For example:
@@ -108,6 +153,19 @@ type ClusterResourceQuotaSpec struct {
 	// +kubebuilder:validation:Enum=Blocking;ReportOnly
 	// +kubebuilder:default=Blocking
 	EnforcementMode EnforcementMode `json:"enforcementMode,omitempty"`
+
+	// TemporaryQuotas are time-bounded additive increments on top of Hard.
+	// Each entry covers one resource and one [startTime, expireTime) window;
+	// multiple active entries for the same resource are summed together and
+	// with Hard. After expireTime the increment stops being enforced but the
+	// entry itself and all observed usage are retained: requests are then
+	// judged against the base Hard limit again, and any usage above it keeps
+	// producing the normal over-quota results. Extending (pushing expireTime
+	// out) or revoking (moving expireTime into the past) an entry takes effect
+	// on the next reconcile/admission without restart.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self.all(t, t.expireTime > t.startTime)",message="each temporary quota must have expireTime strictly after startTime"
+	TemporaryQuotas []TemporaryQuota `json:"temporaryQuotas,omitempty"`
 }
 
 // ClusterResourceQuotaStatus defines the observed state of ClusterResourceQuota.

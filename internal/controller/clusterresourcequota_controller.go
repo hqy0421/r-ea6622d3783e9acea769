@@ -256,6 +256,14 @@ func (r *ClusterResourceQuotaReconciler) Reconcile(ctx context.Context, req ctrl
 		zap.Strings("namespaces", selectedNamespaces),
 	)
 
+	// Resolve the time-bounded temporary increments once per reconcile so every
+	// downstream consumer (usage aggregation, threshold events, metrics, status,
+	// requeue timing) sees the same effective limits. The resolution is a pure
+	// function of spec + clock, so restarting the process at the same instant
+	// produces the identical snapshot.
+	now := time.Now()
+	quotaSnapshot := quota.ResolveTemporaryQuotas(crq, now)
+
 	// Calculate aggregated resource usage across all selected namespaces
 	totalUsage, usageByNamespace, err := r.calculateAndAggregateUsage(ctx, crq, selectedNamespaces)
 	if err != nil {
@@ -265,23 +273,35 @@ func (r *ClusterResourceQuotaReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, err
 	}
 
-	// Check for quota warnings and violations
-	r.checkQuotaThresholds(crq, totalUsage)
+	// Check for quota warnings and violations against the *effective* limit, so
+	// an expired increment immediately restores base-limit alerting even when
+	// the measured usage has not dropped.
+	r.checkQuotaThresholds(crq, totalUsage, quotaSnapshot)
 
 	// Expose custom metrics: per-namespace and total usage as percent (0-1
 	// float), plus the absolute quantities behind the total so history
 	// (e.g. right-sizing `hard` from observed usage) survives a quota edit.
+	// All ratios use the effective (base + active temporary) limit.
 	for _, nsUsage := range usageByNamespace {
 		ns := nsUsage.Namespace
 		for resourceName, used := range nsUsage.Status.Used {
-			hard := crq.Spec.Hard[resourceName]
+			hard, ok := quotaSnapshot.EffectiveHard(resourceName)
+			if !ok {
+				continue
+			}
 			metrics.CRQUsage.WithLabelValues(crq.Name, ns, string(resourceName)).Set(percentOfHard(used, hard))
 		}
 	}
 	for resourceName, total := range totalUsage {
-		hard := crq.Spec.Hard[resourceName]
-		metrics.CRQTotalUsage.WithLabelValues(crq.Name, string(resourceName)).Set(percentOfHard(total, hard))
-		metrics.CRQHard.WithLabelValues(crq.Name, string(resourceName)).Set(hard.AsApproximateFloat64())
+		limit, ok := quotaSnapshot.Effective[resourceName]
+		if !ok {
+			continue
+		}
+		metrics.CRQTotalUsage.WithLabelValues(crq.Name, string(resourceName)).Set(percentOfHard(total, limit.Hard))
+		metrics.CRQHard.WithLabelValues(crq.Name, string(resourceName)).Set(limit.Hard.AsApproximateFloat64())
+		baseHard := crq.Spec.Hard[resourceName]
+		metrics.CRQBaseHard.WithLabelValues(crq.Name, string(resourceName)).Set(baseHard.AsApproximateFloat64())
+		metrics.CRQTemporaryHard.WithLabelValues(crq.Name, string(resourceName)).Set(limit.Temporary.AsApproximateFloat64())
 		metrics.CRQUsed.WithLabelValues(crq.Name, string(resourceName)).Set(total.AsApproximateFloat64())
 	}
 	// Lets QuotaBreached suppress alerting for a CRQ that is expected to run over limit.
@@ -292,7 +312,7 @@ func (r *ClusterResourceQuotaReconciler) Reconcile(ctx context.Context, req ctrl
 	metrics.CRQReportOnly.WithLabelValues(crq.Name).Set(reportOnly)
 
 	// Update the status of the ClusterResourceQuota
-	if err := r.updateStatus(ctx, crq, totalUsage, usageByNamespace); err != nil {
+	if err := r.updateStatus(ctx, crq, totalUsage, usageByNamespace, quotaSnapshot); err != nil {
 		if errors.IsNotFound(err) {
 			r.logger.Info("CRQ not found during status update, likely deleted. Skipping status update.", zap.String("crq_name", crq.Name))
 			return ctrl.Result{}, nil
@@ -304,8 +324,29 @@ func (r *ClusterResourceQuotaReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	metrics.QuotaReconcileTotal.WithLabelValues(crq.Name, "success").Inc()
-	return ctrl.Result{}, nil
+
+	// Wake exactly at the next window boundary (a future startTime or
+	// expireTime) so expiry/activation needs no external timer and cannot be
+	// forgotten: the requeue is derived from spec each reconcile, which also
+	// means extending or revoking an entry immediately recomputes the delay and
+	// an old expiry wake can never overwrite the newer configuration.
+	result := ctrl.Result{}
+	if wait := quotaSnapshot.RequeueAfter(now); wait > 0 {
+		result.RequeueAfter = wait + requeueSafetyMargin
+		r.logger.Debug("Scheduling reconcile at next temporary quota transition",
+			zap.String("crq_name", crq.Name),
+			zap.Time("next_transition", quotaSnapshot.NextTransition),
+			zap.Duration("requeue_after", result.RequeueAfter),
+		)
+	}
+	return result, nil
 }
+
+// requeueSafetyMargin is added to the next temporary-quota transition delay so
+// clock skew and workqueue scheduling never cause a reconcile to run just before
+// the boundary and miss the flip. One second is well below any meaningful
+// quota window while absorbing typical in-process scheduling jitter.
+const requeueSafetyMargin = time.Second
 
 // percentOfHard returns used/hard as a 0..1 float, or 0 when hard is unset.
 func percentOfHard(used, hard resource.Quantity) float64 {
@@ -545,14 +586,27 @@ func (r *ClusterResourceQuotaReconciler) calculateObjectCount(
 }
 
 // updateStatus updates the status of the ClusterResourceQuota object.
+// Total.Hard carries the effective enforced limit (base hard plus active
+// temporary increments) and Total.Temporary carries just the increment part,
+// so consumers can distinguish permanent headroom from burst headroom.
 func (r *ClusterResourceQuotaReconciler) updateStatus(
 	ctx context.Context,
 	crq *quotav1alpha1.ClusterResourceQuota,
 	totalUsage quotav1alpha1.ResourceList,
 	usageByNamespace []quotav1alpha1.ResourceQuotaStatusByNamespace,
+	snapshot quota.TemporaryQuotaSnapshot,
 ) error {
 	crqCopy := crq.DeepCopy()
-	crqCopy.Status.Total.Hard = crq.Spec.Hard
+	effectiveHard := make(quotav1alpha1.ResourceList, len(snapshot.Effective))
+	temporaryHard := make(quotav1alpha1.ResourceList)
+	for name, limit := range snapshot.Effective {
+		effectiveHard[name] = limit.Hard
+		if limit.Temporary.Sign() > 0 {
+			temporaryHard[name] = limit.Temporary
+		}
+	}
+	crqCopy.Status.Total.Hard = effectiveHard
+	crqCopy.Status.Total.Temporary = temporaryHard
 	crqCopy.Status.Total.Used = totalUsage
 	crqCopy.Status.Namespaces = usageByNamespace
 

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -23,6 +24,7 @@ import (
 	quotav1alpha1 "github.com/powerhome/pac-quota-controller/api/v1alpha1"
 	"github.com/powerhome/pac-quota-controller/pkg/events"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/objectcount"
+	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/quota"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/usage"
 )
 
@@ -229,7 +231,7 @@ var _ = Describe("Reconciler error paths", func() {
 			}
 			usage := quotav1alpha1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 
-			r.checkQuotaThresholds(crq, usage)
+			r.checkQuotaThresholds(crq, usage, quota.ResolveTemporaryQuotas(crq, time.Now()))
 			Expect(rec.events).To(ConsistOf("Warning/QuotaExceeded"))
 		})
 
@@ -243,7 +245,7 @@ var _ = Describe("Reconciler error paths", func() {
 			}
 			usage := quotav1alpha1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
 
-			r.checkQuotaThresholds(crq, usage)
+			r.checkQuotaThresholds(crq, usage, quota.ResolveTemporaryQuotas(crq, time.Now()))
 			Expect(rec.events).To(BeEmpty())
 		})
 	})
